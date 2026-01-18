@@ -1,0 +1,784 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+      <script>
+        (function() {
+            const originalLog = console.log;
+            const originalError = console.error;
+            const originalWarn = console.warn;
+            const originalInfo = console.info;
+
+            function sendLog(level, args) {
+                try {
+                    const message = args.map(arg => {
+                        if (typeof arg === 'object') {
+                            try { return JSON.stringify(arg); } catch(e) { return String(arg); }
+                        }
+                        return String(arg);
+                    }).join(' ');
+                    window.parent.postMessage({ type: 'iframe-log', level, message }, '*');
+                } catch(e) {}
+            }
+
+            console.log = function(...args) { originalLog.apply(console, args); sendLog('log', args); };
+            console.error = function(...args) { originalError.apply(console, args); sendLog('error', args); };
+            
+            console.warn = function(...args) { 
+                // Suppress Tailwind CDN warning
+                if (args.length > 0 && typeof args[0] === 'string' && args[0].includes('cdn.tailwindcss.com should not be used in production')) {
+                    return;
+                }
+                originalWarn.apply(console, args); 
+                sendLog('warn', args); 
+            };
+            
+            console.info = function(...args) { originalInfo.apply(console, args); sendLog('info', args); };
+
+            window.onerror = function(msg, source, lineno, colno, error) {
+                window.parent.postMessage({ 
+                    type: 'iframe-log', 
+                    level: 'error', 
+                    message: 'Uncaught Error: ' + msg + ' (Line ' + lineno + ')' 
+                }, '*');
+                return false; 
+            };
+
+            window.addEventListener('unhandledrejection', function(event) {
+               window.parent.postMessage({ 
+                    type: 'iframe-log', 
+                    level: 'error', 
+                    message: 'Unhandled Promise Rejection: ' + (event.reason ? event.reason.message || event.reason : 'Unknown') 
+                }, '*');
+            });
+        })();
+      </script>
+      
+      <script src="https://cdn.tailwindcss.com"></script>
+      <script src="https://unpkg.com/lucide@latest"></script>
+      <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.2/gsap.min.js"></script>
+      <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.2/ScrollTrigger.min.js"></script>
+      <script src="https://cdnjs.cloudflare.com/ajax/libs/animejs/3.2.1/anime.min.js"></script>
+      <script src="https://cdn.jsdelivr.net/npm/echarts@5.4.3/dist/echarts.min.js"></script>
+      <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
+      
+      <script type="importmap">
+        {
+          "imports": {
+            "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+            "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/",
+            "echarts": "https://cdn.jsdelivr.net/npm/echarts@5.4.3/dist/echarts.esm.min.js",
+            "gsap": "https://esm.sh/gsap@3.12.5",
+            "gsap/ScrollTrigger": "https://esm.sh/gsap@3.12.5/ScrollTrigger"
+          }
+        }
+      </script>
+      
+      <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+        window.THREE = { ...THREE, OrbitControls };
+        window.OrbitControls = OrbitControls;
+      </script>
+      <style>
+        html { height: 100%; width: 100%; }
+        body { 
+            min-height: 100vh; 
+            margin: 0; padding: 0; 
+            background-color: white; 
+            font-family: system-ui, sans-serif;
+            height: auto; /* Allow growing beyond 100% */
+            position: relative;
+        }
+        canvas { display: block; outline: none; } 
+        #app { width: 100%; min-height: 100%; }
+        
+        /* SAFE CENTERING PATCH */
+        /* Fixes the issue where 'flex items-center' clips top content if it overflows vertically */
+        body.flex.items-center, 
+        body.flex.justify-center {
+            align-items: flex-start; /* Force start to allow scrolling */
+            justify-content: flex-start;
+        }
+        /* Re-apply centering via safe margins on the direct child */
+        body.flex.items-center > *, 
+        body.flex.justify-center > * {
+            margin: auto;
+        }
+      </style>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>宝可梦对战 Gen 5</title>
+    
+    <!-- 核心库 CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;700&display=swap');
+
+        body {
+            font-family: 'Noto Sans SC', sans-serif;
+            background-color: #111;
+            color: white;
+            overflow: hidden;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+
+        /* --- 像素风与特效 --- */
+        .pixel-art {
+            image-rendering: pixelated;
+            filter: drop-shadow(0 4px 6px rgba(0,0,0,0.5));
+        }
+
+        .scanlines {
+            background: linear-gradient(to bottom, rgba(255,255,255,0), rgba(255,255,255,0) 50%, rgba(0,0,0,0.1) 50%, rgba(0,0,0,0.1));
+            background-size: 100% 4px;
+            position: absolute; inset: 0; pointer-events: none; z-index: 50; opacity: 0.6;
+        }
+
+        /* 战斗动画定义 */
+        @keyframes shake {
+            0%, 100% { transform: translateX(0); }
+            20%, 60% { transform: translateX(-10px); filter: brightness(2) sepia(1) hue-rotate(-50deg) saturate(5); }
+            40%, 80% { transform: translateX(10px); }
+        }
+        @keyframes attack-player {
+            0% { transform: translate(0, 0); }
+            50% { transform: translate(50px, -20px) scale(1.1); }
+            100% { transform: translate(0, 0); }
+        }
+        @keyframes attack-enemy {
+            0% { transform: translate(0, 0); }
+            50% { transform: translate(-50px, 20px) scale(1.1); }
+            100% { transform: translate(0, 0); }
+        }
+        @keyframes throw-ball {
+            0% { transform: translate(0, 0) rotate(0deg) scale(0.5); opacity: 0; }
+            20% { opacity: 1; }
+            50% { transform: translate(150px, -150px) rotate(360deg) scale(1); }
+            100% { transform: translate(250px, -50px) rotate(720deg) scale(0.5); opacity: 1; }
+        }
+        @keyframes ball-shake {
+            0% { transform: rotate(0deg); }
+            25% { transform: rotate(-25deg); }
+            50% { transform: rotate(0deg); }
+            75% { transform: rotate(25deg); }
+            100% { transform: rotate(0deg); }
+        }
+        @keyframes faint {
+            0% { transform: translateY(0); opacity: 1; }
+            100% { transform: translateY(50px); opacity: 0; }
+        }
+        @keyframes fade-in {
+            0% { opacity: 0; } 100% { opacity: 1; }
+        }
+
+        /* 动画类 */
+        .animate-shake { animation: shake 0.5s ease-in-out; }
+        .animate-attack-p { animation: attack-player 0.3s ease-in-out; }
+        .animate-attack-e { animation: attack-enemy 0.3s ease-in-out; }
+        .animate-faint { animation: faint 1s forwards; }
+        .animate-throw { animation: throw-ball 0.8s cubic-bezier(0.2, 0.8, 0.2, 1) forwards; }
+        .animate-ball-shake { animation: ball-shake 1s ease-in-out infinite; }
+        .animate-fade-in { animation: fade-in 0.5s ease-out forwards; }
+
+        /* UI 颜色系统 */
+        .hp-green { background: linear-gradient(90deg, #34d399 0%, #10b981 100%); }
+        .hp-yellow { background: linear-gradient(90deg, #facc15 0%, #eab308 100%); }
+        .hp-red { background: linear-gradient(90deg, #f87171 0%, #ef4444 100%); }
+
+        /* 属性 Badge */
+        .type-badge { padding: 2px 6px; border-radius: 4px; font-size: 10px; color: white; text-transform: uppercase; font-weight: bold; text-shadow: 1px 1px 0 rgba(0,0,0,0.3); }
+        .type-normal { background: #a8a77a; }
+        .type-fire { background: #ee8130; }
+        .type-water { background: #6390f0; }
+        .type-electric { background: #f7d02c; color: #444; }
+        .type-grass { background: #7ac74c; }
+        .type-ice { background: #96d9d6; color: #444; }
+        .type-fighting { background: #c22e28; }
+        .type-poison { background: #a33ea1; }
+        .type-ground { background: #e2bf65; }
+        .type-flying { background: #a98ff3; }
+        .type-psychic { background: #f95587; }
+        .type-bug { background: #a6b91a; }
+        .type-rock { background: #b6a136; }
+        .type-ghost { background: #735797; }
+        .type-dragon { background: #6f35fc; }
+        .type-steel { background: #b7b7ce; color: #444; }
+        .type-fairy { background: #d685ad; }
+
+        /* 光标闪烁 */
+        .cursor-blink::after { content: '▼'; display: inline-block; animation: blink 1s infinite; margin-left: 5px; color: #f97316; }
+        @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0; } }
+    </style>
+<script type="importmap">
+{
+  "imports": {
+    "react": "https://esm.sh/react@^19.2.3",
+    "react/": "https://esm.sh/react@^19.2.3/",
+    "lucide-react": "https://esm.sh/lucide-react@^0.561.0"
+  }
+}
+</script>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel" data-presets="react,typescript">
+        const { useState, useEffect, useRef } = React;
+
+        // --- 1. SVG 图标组件 (内嵌) ---
+        const IconWrapper = ({ children, className }) => (
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}>
+                {children}
+            </svg>
+        );
+
+        const Sword = ({className}) => <IconWrapper className={className}><path d="m14.5 17.5-5-5"/><path d="m11.5 14.5 7 7 1.5-1.5-7-7"/><path d="m8.5 11.5-7 7L0 20l1.5-1.5 7-7"/><path d="M14.5 5.5 18.5 9.5"/><path d="m16 8 4-4-1.5-1.5-4 4"/><path d="M9.5 18.5 5.5 14.5"/><path d="m8 16-4 4 1.5 1.5 4-4"/></IconWrapper>;
+        const Backpack = ({className}) => <IconWrapper className={className}><path d="M4 10a4 4 0 0 1 4-4h8a4 4 0 0 1 4 4v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z"/><path d="M9 6V4a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2"/><path d="M8 21v-5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v5"/><path d="M8 10h8"/><path d="M8 18h8"/></IconWrapper>;
+        const Users = ({className}) => <IconWrapper className={className}><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></IconWrapper>;
+        const RefreshCw = ({className}) => <IconWrapper className={className}><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></IconWrapper>;
+        const ArrowLeft = ({className}) => <IconWrapper className={className}><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></IconWrapper>;
+
+        // --- 2. 游戏数据 (防止跨域问题，直接内置) ---
+
+        const MOVES_DB = {
+            'tackle': { name: '撞击', type: 'normal', power: 40, acc: 100, class: 'physical' },
+            'scratch': { name: '抓', type: 'normal', power: 40, acc: 100, class: 'physical' },
+            'growl': { name: '叫声', type: 'normal', power: 0, acc: 100, class: 'status' },
+            'ember': { name: '火花', type: 'fire', power: 40, acc: 100, class: 'special' },
+            'flamethrower': { name: '喷射火焰', type: 'fire', power: 90, acc: 100, class: 'special' },
+            'watergun': { name: '水枪', type: 'water', power: 40, acc: 100, class: 'special' },
+            'hydropump': { name: '水炮', type: 'water', power: 110, acc: 80, class: 'special' },
+            'vinewhip': { name: '藤鞭', type: 'grass', power: 45, acc: 100, class: 'physical' },
+            'solarbeam': { name: '日光束', type: 'grass', power: 120, acc: 100, class: 'special' },
+            'thundershock': { name: '电击', type: 'electric', power: 40, acc: 100, class: 'special' },
+            'thunderbolt': { name: '十万伏特', type: 'electric', power: 90, acc: 100, class: 'special' },
+            'shadowball': { name: '暗影球', type: 'ghost', power: 80, acc: 100, class: 'special' },
+            'aurasphere': { name: '波导弹', type: 'fighting', power: 80, acc: 100, class: 'special' },
+            'metalclaw': { name: '金属爪', type: 'steel', power: 50, acc: 95, class: 'physical' },
+            'quickattack': { name: '电光一闪', type: 'normal', power: 40, acc: 100, class: 'physical' }
+        };
+
+        const POKEMON_DB = [
+            { id: 25, name: '皮卡丘', types: ['electric'], hp: 35, atk: 55, def: 40, sprite: 'pikachu', moves: ['thundershock', 'quickattack', 'thunderbolt', 'growl'] },
+            { id: 6, name: '喷火龙', types: ['fire', 'flying'], hp: 78, atk: 84, def: 78, sprite: 'charizard', moves: ['flamethrower', 'scratch', 'ember', 'growl'] },
+            { id: 9, name: '水箭龟', types: ['water'], hp: 79, atk: 83, def: 100, sprite: 'blastoise', moves: ['hydropump', 'watergun', 'tackle', 'growl'] },
+            { id: 3, name: '妙蛙花', types: ['grass', 'poison'], hp: 80, atk: 82, def: 83, sprite: 'venusaur', moves: ['solarbeam', 'vinewhip', 'tackle', 'growl'] },
+            { id: 94, name: '耿鬼', types: ['ghost', 'poison'], hp: 60, atk: 65, def: 60, sprite: 'gengar', moves: ['shadowball', 'tackle', 'scratch', 'growl'] },
+            { id: 448, name: '路卡利欧', types: ['fighting', 'steel'], hp: 70, atk: 110, def: 70, sprite: 'lucario', moves: ['aurasphere', 'metalclaw', 'quickattack', 'growl'] }
+        ];
+
+        // --- 3. 辅助函数 ---
+
+        const getSprite = (name, back = false) => {
+            // 使用 Pokemon Showdown 的 Gen 5 动态图
+            const baseUrl = `https://play.pokemonshowdown.com/sprites/gen5ani${back ? '-back' : ''}/`;
+            return `${baseUrl}${name.toLowerCase()}.gif`;
+        };
+
+        const createMon = (template, level = 50) => {
+            // 模拟能力值
+            const maxHp = Math.floor((template.hp * 2 * level) / 100 + level + 10);
+            return {
+                ...template,
+                uniqueId: Math.random(),
+                level,
+                maxHp,
+                currentHp: maxHp,
+                moves: template.moves.map(m => MOVES_DB[m]).filter(Boolean)
+            };
+        };
+
+        const getEffectiveness = (moveType, targetTypes) => {
+            let mult = 1;
+            targetTypes.forEach(t => {
+                if (moveType === 'fire' && t === 'grass') mult *= 2;
+                if (moveType === 'fire' && t === 'water') mult *= 0.5;
+                if (moveType === 'water' && t === 'fire') mult *= 2;
+                if (moveType === 'water' && t === 'grass') mult *= 0.5;
+                if (moveType === 'grass' && t === 'water') mult *= 2;
+                if (moveType === 'grass' && t === 'fire') mult *= 0.5;
+                if (moveType === 'electric' && t === 'water') mult *= 2;
+                if (moveType === 'electric' && t === 'ground') mult *= 0;
+                if (moveType === 'fighting' && t === 'normal') mult *= 2;
+                if (moveType === 'fighting' && t === 'steel') mult *= 2;
+                if (moveType === 'ghost' && t === 'ghost') mult *= 2;
+                if (moveType === 'ghost' && t === 'normal') mult *= 0;
+                if (moveType === 'normal' && t === 'ghost') mult *= 0;
+            });
+            return mult;
+        };
+
+        // --- 4. 界面组件 ---
+
+        const HealthBar = ({ current, max, name, level, isPlayer }) => {
+            const pct = Math.max(0, (current / max) * 100);
+            let colorClass = 'hp-green';
+            if (pct < 50) colorClass = 'hp-yellow';
+            if (pct < 20) colorClass = 'hp-red';
+
+            return (
+                <div className="bg-gray-900/90 border-2 border-gray-600 rounded-lg p-3 w-64 shadow-xl backdrop-blur-sm select-none">
+                    <div className="flex justify-between items-baseline mb-1 text-white text-shadow">
+                        <span className="font-bold text-lg tracking-wide">{name}</span>
+                        <span className="text-sm font-bold text-yellow-400">Lv.{level}</span>
+                    </div>
+                    <div className="flex items-center gap-2 bg-gray-800 rounded-full p-1 border border-gray-700">
+                        <span className="text-[10px] font-bold text-yellow-500 font-mono pl-1">HP</span>
+                        <div className="flex-1 h-3 bg-gray-700 rounded-full overflow-hidden relative">
+                            <div className={`h-full ${colorClass} transition-all duration-500 ease-out`} style={{width: `${pct}%`}}></div>
+                        </div>
+                    </div>
+                    <div className="text-right text-xs text-gray-400 mt-1 font-mono">
+                        {Math.ceil(current)}/{max}
+                    </div>
+                    {isPlayer && (
+                         <div className="h-1 w-full bg-gray-700 mt-1 rounded-full overflow-hidden">
+                             <div className="h-full bg-blue-400 w-3/4"></div>
+                         </div>
+                    )}
+                </div>
+            );
+        };
+
+        const DialogBox = ({ text, onNext }) => {
+            const [display, setDisplay] = useState('');
+            const timerRef = useRef(null);
+
+            useEffect(() => {
+                let i = 0;
+                setDisplay('');
+                if (timerRef.current) clearInterval(timerRef.current);
+                
+                timerRef.current = setInterval(() => {
+                    if (i < text.length) {
+                        setDisplay(text.substring(0, i + 1));
+                        i++;
+                    } else {
+                        clearInterval(timerRef.current);
+                        setTimeout(onNext, 1200); // 读完自动跳过
+                    }
+                }, 30);
+                return () => clearInterval(timerRef.current);
+            }, [text]);
+
+            const skip = () => {
+                if (timerRef.current) clearInterval(timerRef.current);
+                setDisplay(text);
+                setTimeout(onNext, 500);
+            };
+
+            return (
+                <div onClick={skip} className="absolute bottom-0 left-0 right-0 h-32 bg-gray-800 border-t-4 border-orange-500 p-4 z-40 cursor-pointer shadow-inner">
+                    <div className="bg-white h-full w-full rounded border-2 border-gray-400 p-4 shadow-sm relative">
+                        <p className="text-xl font-medium text-gray-800 leading-relaxed font-sans">
+                            {display}
+                        </p>
+                        {display === text && <div className="cursor-blink absolute bottom-3 right-3 text-orange-500"></div>}
+                    </div>
+                </div>
+            );
+        };
+
+        // --- 5. 游戏主逻辑 ---
+
+        const App = () => {
+            const [gameState, setGameState] = useState('menu'); 
+            const [dialog, setDialog] = useState(null);
+            const [queue, setQueue] = useState([]);
+            
+            const [playerParty, setPlayerParty] = useState([]);
+            const [enemyParty, setEnemyParty] = useState([]);
+            const [pIndex, setPIndex] = useState(0);
+            const [eIndex, setEIndex] = useState(0);
+            
+            const [anim, setAnim] = useState('none');
+            const [balls, setBalls] = useState(5);
+            const [bgType, setBgType] = useState('normal');
+
+            // 初始化游戏数据
+            useEffect(() => {
+                // 生成队伍
+                const p1 = createMon(POKEMON_DB[0]); // 皮卡丘
+                const p2 = createMon(POKEMON_DB[1]); // 喷火龙
+                const p3 = createMon(POKEMON_DB[5]); // 路卡利欧
+                
+                const e1 = createMon(POKEMON_DB[2]); // 水箭龟
+                const e2 = createMon(POKEMON_DB[4]); // 耿鬼
+                
+                setPlayerParty([p1, p2, p3]);
+                setEnemyParty([e1, e2]);
+                setBgType(e1.types[0]);
+
+                queueText(`野生的 ${e1.name} 出现了!`);
+                queueText(`就决定是你了! ${p1.name}!`);
+            }, []);
+
+            // 文本队列处理器
+            useEffect(() => {
+                if (!dialog && queue.length > 0) {
+                    setDialog(queue[0]);
+                    setQueue(q => q.slice(1));
+                }
+            }, [dialog, queue]);
+
+            const queueText = (txt) => setQueue(prev => [...prev, txt]);
+
+            // 获取当前战斗单位
+            const player = playerParty[pIndex];
+            const enemy = enemyParty[eIndex];
+
+            // 玩家攻击逻辑
+            const attack = (move) => {
+                setGameState('busy');
+                queueText(`${player.name} 使用了 ${move.name}!`);
+                
+                setTimeout(() => {
+                    setAnim('attack-p'); // 玩家攻击动画
+                    setTimeout(() => {
+                        // 计算伤害
+                        const eff = getEffectiveness(move.type, enemy.types);
+                        let dmg = Math.floor((((2 * player.level / 5 + 2) * move.power * (player.atk / enemy.def)) / 50 + 2) * eff);
+                        if (move.class === 'status') dmg = 0;
+                        
+                        setAnim('damage-e'); // 敌人受伤动画
+                        
+                        const newHp = Math.max(0, enemy.currentHp - dmg);
+                        const newParty = [...enemyParty];
+                        newParty[eIndex].currentHp = newHp;
+                        setEnemyParty(newParty);
+
+                        if (eff > 1 && dmg > 0) queueText("效果绝佳!");
+                        if (eff < 1 && eff > 0 && dmg > 0) queueText("效果不好...");
+                        if (eff === 0) queueText("好像没有效果...");
+
+                        setTimeout(() => {
+                            setAnim('none');
+                            if (newHp <= 0) {
+                                queueText(`${enemy.name} 倒下了!`);
+                                if (eIndex < enemyParty.length - 1) {
+                                    // 敌人换怪
+                                    setTimeout(() => {
+                                        setEIndex(eIndex + 1);
+                                        const nextE = enemyParty[eIndex + 1];
+                                        setBgType(nextE.types[0]);
+                                        queueText(`对手派出了 ${nextE.name}!`);
+                                        setGameState('menu');
+                                    }, 2000);
+                                } else {
+                                    setTimeout(() => setGameState('win'), 2000);
+                                }
+                            } else {
+                                enemyTurn(newParty);
+                            }
+                        }, 600);
+                    }, 300);
+                }, 1000);
+            };
+
+            // 敌人回合逻辑
+            const enemyTurn = (currentEnemyState) => {
+                const activeEnemy = currentEnemyState ? currentEnemyState[eIndex] : enemy;
+                if (activeEnemy.currentHp <= 0) return;
+
+                const move = activeEnemy.moves[Math.floor(Math.random() * activeEnemy.moves.length)];
+                
+                setTimeout(() => {
+                    queueText(`野生的 ${activeEnemy.name} 使用了 ${move.name}!`);
+                    setTimeout(() => {
+                        setAnim('attack-e');
+                        setTimeout(() => {
+                            const eff = getEffectiveness(move.type, player.types);
+                            let dmg = Math.floor((((2 * activeEnemy.level / 5 + 2) * move.power * (activeEnemy.atk / player.def)) / 50 + 2) * eff);
+                            if (move.class === 'status') dmg = 0;
+
+                            setAnim('damage-p');
+                            
+                            const newHp = Math.max(0, player.currentHp - dmg);
+                            const newParty = [...playerParty];
+                            newParty[pIndex].currentHp = newHp;
+                            setPlayerParty(newParty);
+
+                            if (eff > 1 && dmg > 0) queueText("效果绝佳!");
+                            if (eff === 0) queueText("好像没有效果...");
+                            
+                            setTimeout(() => {
+                                setAnim('none');
+                                if (newHp <= 0) {
+                                    queueText(`${player.name} 倒下了!`);
+                                    // 检查是否有存活宝可梦
+                                    const nextAlive = playerParty.findIndex(p => p.currentHp > 0 && p !== player);
+                                    if (nextAlive === -1 && playerParty.every(p => p.currentHp <= 0)) {
+                                        setTimeout(() => setGameState('lose'), 2000);
+                                    } else {
+                                        setGameState('pokemon'); // 强制换人
+                                    }
+                                } else {
+                                    setGameState('menu');
+                                }
+                            }, 600);
+                        }, 300);
+                    }, 1000);
+                }, 1000);
+            };
+
+            // 投掷精灵球
+            const throwBall = () => {
+                if (balls <= 0) {
+                    queueText("没有精灵球了!");
+                    return;
+                }
+                setBalls(b => b - 1);
+                setGameState('busy');
+                queueText("去吧! 精灵球!");
+
+                setTimeout(() => {
+                    setAnim('throw');
+                    setTimeout(() => {
+                        setAnim('catch-shake');
+                        // 捕捉判定
+                        const hpPct = enemy.currentHp / enemy.maxHp;
+                        const catchChance = (1 - hpPct) * 0.7 + 0.2; // 血量越低几率越高
+                        const success = Math.random() < catchChance;
+
+                        setTimeout(() => {
+                            if (success) {
+                                setAnim('catch-success');
+                                queueText(`太棒了! 收服了 ${enemy.name}!`);
+                                setTimeout(() => setGameState('win'), 2000);
+                            } else {
+                                setAnim('none');
+                                queueText(`${enemy.name} 挣脱了!`);
+                                setTimeout(() => {
+                                    enemyTurn();
+                                }, 1500);
+                            }
+                        }, 2500); // 摇晃3次的时间
+                    }, 800);
+                }, 1000);
+            };
+
+            // 切换宝可梦
+            const switchPokemon = (idx) => {
+                if (idx === pIndex || playerParty[idx].currentHp <= 0) return;
+                
+                setGameState('busy');
+                queueText(`${player.name}, 回来吧!`);
+                
+                setTimeout(() => {
+                    setPIndex(idx);
+                    queueText(`就决定是你了! ${playerParty[idx].name}!`);
+                    setTimeout(() => {
+                        setGameState('menu');
+                        // 换人由于占回合，敌人攻击
+                        enemyTurn();
+                    }, 1500);
+                }, 1000);
+            };
+
+            // --- 渲染 ---
+            if (!player || !enemy) return <div className="h-screen w-full flex items-center justify-center text-white bg-black">正在读取游戏数据...</div>;
+
+            // 动态背景映射
+            const BG_MAP = {
+                fire: 'https://images.unsplash.com/photo-1467951591042-f388365db261?q=80&w=2071&auto=format&fit=crop',
+                water: 'https://images.unsplash.com/photo-1518837695005-2083093ee35b?q=80&w=2070&auto=format&fit=crop',
+                grass: 'https://images.unsplash.com/photo-1448375240586-dfd8d395ea6c?q=80&w=2070&auto=format&fit=crop',
+                electric: 'https://images.unsplash.com/photo-1605806616949-1e87b487bc2a?q=80&w=1974&auto=format&fit=crop',
+                ghost: 'https://images.unsplash.com/photo-1505672675380-41225e4c8e7d?q=80&w=2070&auto=format&fit=crop',
+                fighting: 'https://images.unsplash.com/photo-1517524008697-84bbe3c3fd98?q=80&w=1974&auto=format&fit=crop',
+                normal: 'https://images.unsplash.com/photo-1518176258769-f227c798150e?q=80&w=2662&auto=format&fit=crop',
+                // Fallbacks
+                flying: 'https://images.unsplash.com/photo-1518176258769-f227c798150e?q=80&w=2662&auto=format&fit=crop',
+                steel: 'https://images.unsplash.com/photo-1517524008697-84bbe3c3fd98?q=80&w=1974&auto=format&fit=crop'
+            };
+            const currentBg = BG_MAP[bgType] || BG_MAP.normal;
+
+            return (
+                <div className="h-screen w-full flex items-center justify-center bg-gray-900">
+                    <div className="relative w-[800px] h-[600px] bg-gray-200 rounded-xl overflow-hidden shadow-2xl border-8 border-gray-800 flex flex-col font-sans select-none">
+                        
+                        {/* 战斗画面 (上屏) */}
+                        <div className="flex-1 relative bg-gray-800 overflow-hidden">
+                            <div className="absolute inset-0 bg-cover bg-center transition-all duration-1000" style={{backgroundImage: `url(${currentBg})`}}></div>
+                            <div className="scanlines"></div>
+
+                            {/* 敌方信息 */}
+                            <div className={`absolute top-8 left-8 z-10 transition-opacity duration-500 ${anim === 'catch-success' ? 'opacity-0' : 'opacity-100'}`}>
+                                <HealthBar current={enemy.currentHp} max={enemy.maxHp} name={enemy.name} level={enemy.level} isPlayer={false} />
+                            </div>
+
+                            {/* 我方信息 */}
+                            <div className="absolute bottom-16 right-8 z-10">
+                                <HealthBar current={player.currentHp} max={player.maxHp} name={player.name} level={player.level} isPlayer={true} />
+                            </div>
+
+                            {/* 精灵 Sprite 区域 */}
+                            <div className="absolute inset-0 pointer-events-none">
+                                {/* 敌方精灵 */}
+                                <div className={`absolute top-20 right-20 w-48 h-48 transition-all duration-300 z-0
+                                    ${anim === 'damage-e' ? 'animate-shake filter brightness-200 sepia' : ''}
+                                    ${anim === 'attack-e' ? 'animate-attack-e' : ''}
+                                    ${anim === 'catch-shake' ? 'opacity-0 scale-0' : 'opacity-100'}
+                                    ${anim === 'catch-success' ? 'opacity-0' : ''}
+                                    ${enemy.currentHp <= 0 ? 'animate-faint' : ''}
+                                `}>
+                                    {(anim !== 'catch-shake' && anim !== 'catch-success') && (
+                                        <img src={getSprite(enemy.sprite)} className="w-full h-full object-contain pixel-art" />
+                                    )}
+                                </div>
+
+                                {/* 我方精灵 */}
+                                <div className={`absolute bottom-0 left-20 w-64 h-64 transition-all duration-300 z-10
+                                    ${anim === 'damage-p' ? 'animate-shake filter brightness-200 sepia' : ''}
+                                    ${anim === 'attack-p' ? 'animate-attack-p' : ''}
+                                    ${player.currentHp <= 0 ? 'animate-faint' : ''}
+                                `}>
+                                    <img src={getSprite(player.sprite, true)} className="w-full h-full object-contain pixel-art" />
+                                </div>
+
+                                {/* 精灵球动画 */}
+                                <div className={`absolute top-40 right-40 w-12 h-12 z-20 transition-all
+                                    ${anim === 'throw' ? 'animate-throw opacity-100' : 'opacity-0'}
+                                    ${anim === 'catch-shake' ? 'opacity-100 top-[20%] right-[25%] animate-ball-shake' : ''}
+                                    ${anim === 'catch-success' ? 'opacity-100 top-[20%] right-[25%] filter grayscale' : ''}
+                                `}>
+                                    <div className="w-full h-full bg-white rounded-full border-4 border-gray-800 overflow-hidden shadow-lg relative">
+                                        <div className="absolute top-0 w-full h-1/2 bg-red-600 border-b-2 border-gray-800"></div>
+                                        <div className="absolute top-1/2 left-1/2 w-4 h-4 bg-white border-2 border-gray-800 rounded-full -translate-x-1/2 -translate-y-1/2 z-10"></div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            {/* 胜利/失败 遮罩 */}
+                            {gameState === 'win' && (
+                                <div className="absolute inset-0 bg-black/80 flex flex-col items-center justify-center text-white z-50 animate-fade-in">
+                                    <h1 className="text-5xl font-bold text-yellow-400 mb-6 drop-shadow-md">胜利!</h1>
+                                    <button onClick={() => window.location.reload()} className="px-8 py-3 bg-blue-600 rounded-full font-bold hover:bg-blue-500 flex gap-2 text-xl border-4 border-blue-800 shadow-lg pointer-events-auto">
+                                        <RefreshCw className="w-6 h-6"/> 再来一局
+                                    </button>
+                                </div>
+                            )}
+                            {gameState === 'lose' && (
+                                <div className="absolute inset-0 bg-black/90 flex flex-col items-center justify-center text-white z-50 animate-fade-in">
+                                    <h1 className="text-5xl font-bold text-gray-400 mb-6">眼前一黑...</h1>
+                                    <button onClick={() => window.location.reload()} className="px-8 py-3 bg-red-600 rounded-full font-bold hover:bg-red-500 flex gap-2 text-xl border-4 border-red-800 shadow-lg pointer-events-auto">
+                                        <RefreshCw className="w-6 h-6"/> 重新挑战
+                                    </button>
+                                </div>
+                            )}
+                        </div>
+
+                        {/* 下屏 / 操作区 */}
+                        <div className="h-1/3 bg-gray-900 border-t-4 border-yellow-500 relative flex flex-col z-30">
+                            
+                            {/* 对话框 (最上层) */}
+                            {dialog && <DialogBox text={dialog} onNext={() => setDialog(null)} />}
+
+                            {/* 主菜单 */}
+                            {!dialog && gameState === 'menu' && (
+                                <div className="flex h-full">
+                                    <div className="w-1/2 bg-gray-200 p-6 flex items-center justify-center border-r-4 border-gray-700 shadow-inner">
+                                        <p className="text-gray-800 text-2xl font-bold">要做什么?</p>
+                                    </div>
+                                    <div className="w-1/2 grid grid-cols-2 bg-white p-2 gap-2">
+                                        <button onClick={() => setGameState('fight')} className="bg-red-500 hover:bg-red-600 text-white rounded-lg font-bold text-xl flex items-center justify-center gap-2 border-b-4 border-red-800 active:translate-y-1 active:border-b-0 transition-all">
+                                            <Sword className="w-6 h-6"/> 战斗
+                                        </button>
+                                        <button onClick={() => setGameState('bag')} className="bg-yellow-500 hover:bg-yellow-600 text-white rounded-lg font-bold text-xl flex items-center justify-center gap-2 border-b-4 border-yellow-800 active:translate-y-1 active:border-b-0 transition-all">
+                                            <Backpack className="w-6 h-6"/> 背包
+                                        </button>
+                                        <button onClick={() => setGameState('pokemon')} className="bg-green-500 hover:bg-green-600 text-white rounded-lg font-bold text-xl flex items-center justify-center gap-2 border-b-4 border-green-800 active:translate-y-1 active:border-b-0 transition-all">
+                                            <Users className="w-6 h-6"/> 宝可梦
+                                        </button>
+                                        <button onClick={() => window.location.reload()} className="bg-blue-500 hover:bg-blue-600 text-white rounded-lg font-bold text-xl flex items-center justify-center gap-2 border-b-4 border-blue-800 active:translate-y-1 active:border-b-0 transition-all">
+                                            <RefreshCw className="w-6 h-6"/> 逃跑
+                                        </button>
+                                    </div>
+                                </div>
+                            )}
+
+                            {/* 战斗招式菜单 */}
+                            {!dialog && gameState === 'fight' && (
+                                <div className="flex flex-col h-full bg-gray-100 p-2 relative">
+                                    <button onClick={() => setGameState('menu')} className="absolute -top-3 right-2 bg-gray-800 text-white p-1 rounded-full border-2 border-white z-50 hover:bg-gray-700"><ArrowLeft className="w-4 h-4"/></button>
+                                    <div className="grid grid-cols-2 gap-2 h-full">
+                                        {player.moves.map((m, i) => (
+                                            <button key={i} onClick={() => attack(m)} className="bg-white border-2 border-gray-300 hover:border-orange-500 hover:bg-orange-50 rounded p-2 text-left group transition-all shadow-sm">
+                                                <div className="flex justify-between items-center">
+                                                    <span className="font-bold text-gray-800 text-lg group-hover:text-orange-600">{m.name}</span>
+                                                    <span className={`type-badge type-${m.type}`}>{m.type.toUpperCase()}</span>
+                                                </div>
+                                                <div className="text-xs text-gray-500 mt-1 font-mono">威力 {m.power} / 命中 {m.acc}</div>
+                                            </button>
+                                        ))}
+                                    </div>
+                                </div>
+                            )}
+
+                            {/* 背包菜单 */}
+                            {!dialog && gameState === 'bag' && (
+                                <div className="h-full bg-gray-200 p-4 relative">
+                                     <button onClick={() => setGameState('menu')} className="absolute top-2 right-2 text-gray-600 hover:text-gray-900"><ArrowLeft className="w-6 h-6"/></button>
+                                     <h3 className="font-bold text-gray-800 mb-4 flex items-center gap-2 text-xl"><Backpack className="w-6 h-6"/> 道具口袋</h3>
+                                     <button onClick={throwBall} className="w-full bg-white p-4 rounded-lg border-2 border-gray-400 flex justify-between items-center hover:bg-blue-50 hover:border-blue-500 transition-all shadow-sm group">
+                                         <div className="flex items-center gap-4">
+                                             <div className="w-10 h-10 rounded-full bg-red-500 border-2 border-gray-800 overflow-hidden relative shadow-inner group-hover:rotate-12 transition-transform">
+                                                <div className="absolute top-1/2 w-full h-1 bg-gray-800"></div>
+                                                <div className="absolute top-1/2 left-1/2 w-3 h-3 bg-white border-2 border-gray-800 rounded-full -translate-x-1/2 -translate-y-1/2 z-10"></div>
+                                             </div>
+                                             <div>
+                                                 <span className="font-bold text-xl text-gray-800 block">精灵球</span>
+                                                 <span className="text-xs text-gray-500">用于捕捉野生宝可梦的装置。</span>
+                                             </div>
+                                         </div>
+                                         <span className="font-mono text-2xl font-bold text-gray-600">x{balls}</span>
+                                     </button>
+                                </div>
+                            )}
+
+                            {/* 宝可梦切换菜单 */}
+                            {!dialog && gameState === 'pokemon' && (
+                                <div className="h-full bg-green-100 p-2 relative">
+                                    <button onClick={() => setGameState('menu')} className="absolute top-1 right-1 text-gray-600 z-50 hover:text-green-800"><ArrowLeft className="w-5 h-5"/></button>
+                                    <h3 className="text-sm font-bold text-green-800 mb-1 px-2 flex items-center gap-2"><Users className="w-4 h-4"/> 你的队伍</h3>
+                                    <div className="grid grid-cols-2 gap-2 h-full overflow-y-auto pb-1">
+                                        {playerParty.map((p, i) => (
+                                            <button 
+                                                key={i} 
+                                                disabled={p.currentHp <= 0 || i === pIndex}
+                                                onClick={() => switchPokemon(i)}
+                                                className={`p-2 rounded border-2 text-left flex items-center gap-2 transition-all shadow-sm
+                                                    ${i === pIndex ? 'bg-blue-100 border-blue-500 ring-2 ring-blue-300' : 
+                                                      p.currentHp <= 0 ? 'bg-gray-300 opacity-60 grayscale cursor-not-allowed' : 'bg-white hover:border-green-500 hover:bg-green-50'}
+                                                `}
+                                            >
+                                                <img src={getSprite(p.sprite)} className="w-10 h-10 object-contain" />
+                                                <div className="flex-1 min-w-0">
+                                                    <div className="font-bold text-gray-800 text-sm truncate">{p.name}</div>
+                                                    <div className="w-full h-1.5 bg-gray-200 rounded-full mt-1 overflow-hidden">
+                                                        <div className={`h-full ${p.currentHp < p.maxHp*0.2 ? 'bg-red-500' : 'bg-green-500'}`} style={{width: `${(p.currentHp/p.maxHp)*100}%`}}></div>
+                                                    </div>
+                                                    <div className="text-[10px] text-gray-500 text-right">{Math.ceil(p.currentHp)}/{p.maxHp}</div>
+                                                </div>
+                                            </button>
+                                        ))}
+                                    </div>
+                                </div>
+                            )}
+
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
